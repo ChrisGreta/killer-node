@@ -36,10 +36,14 @@ async function startServer() {
   }
   return { child, base, dataDir, getOut: () => out };
 }
-async function api(base, action, payload) {
-  const r = await fetch(base + '/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action }, payload || {})) });
+async function api(base, action, payload, cookie) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (cookie) headers.Cookie = cookie;
+  const r = await fetch(base + '/api', { method: 'POST', headers, body: JSON.stringify(Object.assign({ action }, payload || {})) });
   const j = await r.json();
   j._status = r.status;
+  const sc = r.headers.get('set-cookie');
+  if (sc) { j._setCookie = sc; j._cookie = sc.split(';')[0]; }
   return j;
 }
 
@@ -57,23 +61,41 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
     // fichier de données inaccessible en HTTP
     assert.equal((await fetch(base + '/data/store.json')).status, 404);
 
-    // inscription de 4 joueurs
+    // inscription de 4 joueurs : chacune reçoit un cookie de session HttpOnly et un emoji
     const ids = {};
+    const cookies = {};
+    const emojis = new Set();
     for (const n of ['Camille', 'Léa', 'Tom', 'Yanis']) {
       const r = await api(base, 'join', { name: n });
       assert.equal(r.ok, true, JSON.stringify(r));
       ids[n] = r.playerId;
+      cookies[n] = r._cookie;
+      assert.match(r._cookie, /^killer_sid=[a-f0-9]{48}$/, 'cookie de session opaque');
+      assert.match(r._setCookie, /HttpOnly/);
+      assert.match(r._setCookie, /SameSite=Lax/);
+      assert.notEqual(r._cookie, 'killer_sid=' + r.playerId, 'le cookie n\'est pas l\'identifiant public');
+      assert.ok(r.view.emoji, 'chaque joueur reçoit un emoji');
+      emojis.add(r.view.emoji);
       assert.equal(r.view.name, n);
       assert.equal(r.view.targetName, null, 'pas de cible pendant les inscriptions');
     }
+    assert.equal(emojis.size, 4, 'les emojis sont distincts entre joueurs');
+    assert.ok(!JSON.stringify((await api(base, 'sync', {})).pub).includes('sid'), 'le jeton de session ne fuit jamais dans l\'état public');
     const dup = await api(base, 'join', { name: 'camille' });
     assert.equal(dup.ok, false);
     assert.equal(dup.error.code, 'NAME_TAKEN');
 
     // la partie n'a pas encore commencé : kill refusé
-    const early = await api(base, 'kill', { playerId: ids.Camille, victimId: ids.Léa });
+    const early = await api(base, 'kill', { victimId: ids.Léa }, cookies.Camille);
     assert.equal(early.ok, false);
     assert.equal(early.error.code, 'NOT_RUNNING');
+    // sans cookie, aucun droit : ni par playerId, ni par prénom
+    const noCookie = await api(base, 'sync', { playerId: ids.Camille });
+    assert.equal(noCookie.view, null);
+    const byName = await api(base, 'me', { name: 'Camille' });
+    assert.equal(byName.ok, false);
+    assert.equal(byName._status, 401);
+    assert.equal(byName.error.code, 'SESSION');
 
     // admin : mauvais code refusé, bon code accepté
     assert.equal((await api(base, 'admin_sync', { code: 'mauvais' }))._status, 403);
@@ -97,7 +119,7 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
     const views = {};
     const targets = {};
     for (const n of Object.keys(ids)) {
-      const r = await api(base, 'me', { name: n });
+      const r = await api(base, 'sync', {}, cookies[n]);
       assert.equal(r.ok, true);
       assert.ok(r.view.targetName && r.view.mission);
       views[n] = r.view;
@@ -109,13 +131,13 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
     // mauvais kill refusé
     const me = 'Camille';
     const wrong = Object.keys(ids).find(n => n !== me && n !== targets[me]);
-    const bad = await api(base, 'kill', { playerId: ids[me], victimId: ids[wrong] });
+    const bad = await api(base, 'kill', { victimId: ids[wrong] }, cookies[me]);
     assert.equal(bad.ok, false);
     assert.equal(bad.error.code, 'NOT_TARGET');
 
     // bon kill : héritage
     const firstVictim = targets[me];
-    const ok1 = await api(base, 'kill', { playerId: ids[me], victimId: ids[firstVictim] });
+    const ok1 = await api(base, 'kill', { victimId: ids[firstVictim] }, cookies[me]);
     assert.equal(ok1.ok, true);
     assert.equal(ok1.result.outcome, 'inherit');
     assert.equal(ok1.view.targetName, targets[firstVictim], 'hérite de la cible de la victime');
@@ -123,10 +145,10 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
     assert.equal(ok1.view.points, 1);
 
     // la victime est éliminée et ne peut plus jouer
-    const vv = await api(base, 'me', { name: firstVictim });
+    const vv = await api(base, 'sync', {}, cookies[firstVictim]);
     assert.equal(vv.view.alive, false);
     assert.equal(vv.view.killedByName, me);
-    const dead = await api(base, 'kill', { playerId: ids[firstVictim], victimId: ids[targets[firstVictim]] });
+    const dead = await api(base, 'kill', { victimId: ids[targets[firstVictim]] }, cookies[firstVictim]);
     assert.equal(dead.ok, false);
     assert.equal(dead.error.code, 'DEAD');
 
@@ -137,7 +159,8 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
       if (a.admin.phase !== 'jeu') break;
       const alive = a.admin.players.filter(p => p.alive);
       const k = alive[0];
-      lastResult = await api(base, 'kill', { playerId: k.id, victimId: k.targetId });
+      const kName = Object.keys(ids).find(n => ids[n] === k.id);
+      lastResult = await api(base, 'kill', { victimId: k.targetId }, cookies[kName]);
       assert.equal(lastResult.ok, true, JSON.stringify(lastResult));
     }
     assert.ok(lastResult);
@@ -172,9 +195,14 @@ test('bout en bout : inscription, lancement, éliminations, héritage, classemen
     assert.equal(reset.admin.players.length, 0);
     assert.ok(reset.admin.pool.length > 0);
     // l'ancien identifiant ne vaut plus rien
-    const gone = await api(base, 'sync', { playerId: ids.Camille });
+    const gone = await api(base, 'sync', {}, cookies.Camille);
     assert.equal(gone.gone, true);
     assert.equal(gone.view, null);
+    assert.match(gone._setCookie, /Max-Age=0/, 'le cookie périmé est effacé');
+    // un joueur peut se réinscrire avec un nouveau cookie
+    const again = await api(base, 'join', { name: 'Camille' });
+    assert.equal(again.ok, true);
+    assert.equal((await api(base, 'sync', {}, again._cookie)).view.name, 'Camille');
   } finally {
     srv.child.kill();
     try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch (e) {}

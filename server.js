@@ -74,32 +74,67 @@ function adminRequired(code) {
   }
 }
 
-function handleApi(msg) {
+// ---------- session joueur : cookie HttpOnly ----------
+const SID_COOKIE = 'killer_sid';
+const SID_MAX_AGE = 12 * 3600; // 12 heures, le temps d'une soirée
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req && req.headers ? req.headers.cookie : '';
+  if (!raw) return out;
+  String(raw).split(';').forEach(part => {
+    const i = part.indexOf('=');
+    if (i < 0) return;
+    const k = part.slice(0, i).trim();
+    if (!k) return;
+    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch (e) { out[k] = part.slice(i + 1).trim(); }
+  });
+  return out;
+}
+function sidCookieHeader(sid, secure) {
+  return SID_COOKIE + '=' + sid + '; Max-Age=' + SID_MAX_AGE + '; Path=/; HttpOnly; SameSite=Lax' + (secure ? '; Secure' : '');
+}
+function clearSidCookieHeader(secure) {
+  return SID_COOKIE + '=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax' + (secure ? '; Secure' : '');
+}
+// Le joueur est identifié par le jeton de son cookie, jamais par un identifiant envoyé dans le corps de la requête.
+function sessionRequired() {
+  const e = new game.GameError('SESSION', "Session introuvable : utilise le même téléphone que celui de ton inscription.");
+  e.status = 401;
+  return e;
+}
+
+function handleApi(msg, ctx) {
+  ctx = ctx || { token: '', secure: false };
   const now = Date.now();
   const action = msg && msg.action;
   switch (action) {
     case 'sync': {
       if (game.tick(state, now)) saveState(state);
       let view = null, gone = false;
-      if (msg.playerId) {
-        const p = state.players.find(x => x.id === msg.playerId);
-        if (p) view = game.viewFor(state, p, now); else gone = true;
+      if (ctx.token) {
+        const p = game.playerByToken(state, ctx.token);
+        if (p) view = game.viewFor(state, p, now); else { gone = true; ctx.clearSid = true; }
       }
       return { ok: true, pub: game.pubState(state, now), view, gone };
     }
     case 'join': {
       const p = game.join(state, msg.name, now);
       saveState(state);
-      return { ok: true, playerId: p.id, pub: game.pubState(state, now), view: game.viewFor(state, p, now) };
+      ctx.setSid = p.sid; // le cookie HttpOnly est posé par la réponse
+      return { ok: true, playerId: p.id, emoji: p.emoji, pub: game.pubState(state, now), view: game.viewFor(state, p, now) };
     }
     case 'me': {
+      // La session seule fait foi : plus d'entrée dans la partie par simple saisie d'un prénom.
       if (game.tick(state, now)) saveState(state);
-      const p = game.getPlayer(state, msg.playerId != null ? msg.playerId : msg.name);
-      if (!p) { const e = new game.GameError('PLAYER_NOT_FOUND', "Aucun joueur inscrit avec ce prénom."); e.status = 404; throw e; }
+      const p = game.playerByToken(state, ctx.token);
+      if (!p) { ctx.clearSid = !!ctx.token; throw sessionRequired(); }
       return { ok: true, playerId: p.id, pub: game.pubState(state, now), view: game.viewFor(state, p, now) };
     }
     case 'kill': {
-      const r = game.kill(state, { playerId: msg.playerId, victimId: msg.victimId, victimName: msg.victimName, word: msg.word }, now);
+      const me = game.playerByToken(state, ctx.token);
+      if (!me) throw sessionRequired();
+      const r = game.kill(state, { playerId: me.id, victimId: msg.victimId, victimName: msg.victimName, word: msg.word }, now);
       saveState(state);
       return { ok: true, pub: game.pubState(state, now), view: r.view, result: { outcome: r.outcome, bonus: r.bonus, word: r.word, victimName: r.victimName } };
     }
@@ -178,9 +213,10 @@ function handleApi(msg) {
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
 
-function sendJson(res, status, obj) {
+function sendJson(res, status, obj, extraHeaders) {
   const body = Buffer.from(JSON.stringify(obj));
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+  const headers = Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store' }, extraHeaders || {});
+  res.writeHead(status, headers);
   res.end(body);
 }
 
@@ -211,9 +247,13 @@ const server = http.createServer((req, res) => {
       if (tooBig) { sendJson(res, 413, { ok: false, error: { code: 'TOO_BIG', message: 'Requête trop volumineuse.' } }); return; }
       let msg;
       try { msg = JSON.parse(raw || '{}'); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_JSON', message: 'Requête illisible.' } }); return; }
+      const ctx = { token: parseCookies(req)[SID_COOKIE] || '', secure: !!req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '') === 'https' };
       try {
-        const out = handleApi(msg);
-        sendJson(res, 200, out);
+        const out = handleApi(msg, ctx);
+        const extra = {};
+        if (ctx.setSid) extra['Set-Cookie'] = sidCookieHeader(ctx.setSid, ctx.secure);
+        else if (ctx.clearSid) extra['Set-Cookie'] = clearSidCookieHeader(ctx.secure);
+        sendJson(res, 200, out, extra);
       } catch (e) {
         if (e instanceof game.GameError) { sendJson(res, e.status || 400, { ok: false, error: { code: e.code, message: e.message } }); return; }
         console.error(e);

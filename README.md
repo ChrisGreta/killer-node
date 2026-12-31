@@ -38,7 +38,7 @@ La console affiche alors :
 
 1. **Inscription** — prénom unique (insensible à la casse et aux accents), 20 caractères maximum.
 2. **Coup d'envoi** — au lancement, les joueurs forment une chaîne : chacun est la cible d'un autre et doit lui faire accomplir **sa mission** (ex. « demande à ta cible de sauter à cloche-pied cinq fois de suite »).
-3. **Élimination** — quand la mission est réussie, le joueur revient sur l'application, entre son prénom si besoin, puis déclare **la personne qu'il a éliminée**. Le serveur vérifie que c'est bien sa cible actuelle et qu'elle est encore en vie.
+3. **Élimination** — quand la mission est réussie, le joueur revient sur l'application depuis **le même téléphone** (sa session y est enregistrée dans un cookie HttpOnly), puis déclare **la personne qu'il a éliminée**. Le serveur vérifie que c'est bien sa cible actuelle, qu'elle est encore en vie, et que c'est bien lui grâce au cookie de session.
 4. **Héritage** — le tueur récupère automatiquement **la mission et la cible** de la personne éliminée. Le cycle continue.
 5. **Éliminer son propre assassin** — si la mission héritée concerne le tueur lui-même (la victime était chargée de le tuer), c'est qu'il vient d'éliminer son propre assassin : **+2 points bonus** et il remporte la partie. C'est toujours le dernier éliminé qui déclenche ce bonus.
 6. **Classement final** — la partie se termine quand il ne reste qu'un survivant : tableau trié par points, avec pour chaque joueur le nombre d'éliminations, les noms des personnes qu'il a éliminées (★ pour le bonus), et par qui il a été éliminé.
@@ -61,7 +61,9 @@ L'animateur peut aussi modifier la **liste des missions** (une par ligne ; 14 mi
 
 En **mode action + mot** : le mode se choisit dans « Nouvelle partie… » (confirmations : OK = action + mot, Annuler = mode classique) ; une seconde liste, **mots à faire dire**, est modifiable de la même façon ; le tableau des joueurs affiche le mot de chacun ; l'élimination manuelle demande si le mot a été dit.
 
-Pendant les inscriptions, la carte **Début programmé** fixe l'heure de lancement (par exemple 20:00 ; une heure déjà passée est reportée au lendemain). Le compte à rebours court jusque-là et la partie démarre seule à l'heure dite. L'espace animateur affiche aussi un **QR code d'accès** (généré localement dans le navigateur, sans service externe) avec le lien de l'écran joueurs : il suffit de le faire scanner.
+Pendant les inscriptions, la carte **Début programmé** fixe l'heure de lancement (par exemple 20:00 ; une heure déjà passée est reportée au lendemain). Le compte à rebours court jusque-là et la partie démarre seule à l'heure dite. L'espace animateur affiche aussi un **QR code d'accès** (généré localement dans le navigateur, sans service externe) avec le lien de l'écran joueurs : il suffit de le faire scanner. Côté joueur, un bouton **Partager** (icône QR) en haut de l'écran ouvre le même QR code avec un message prêt à envoyer à un autre joueur (partage natif du téléphone, WhatsApp ou copier-coller).
+
+Chaque joueur reçoit à l'inscription un **emoji smiley** tiré au hasard (distinct des autres joueurs) ; avec son prénom, il sert de repère dans toutes les listes et dans le tableau de l'animateur. Les joueurs éliminés s'affichent avec ☠️.
 
 ## 4. Les données (JSON)
 
@@ -125,7 +127,8 @@ killer/
 
 ## 8. Bon à savoir
 
-- L'identification se fait par le **prénom seul**, comme demandé : c'est un jeu de confiance entre participants, pas un système sécurisé. L'animateur peut annuler une élimination déclarée à tort.
-- Un joueur éliminé peut toujours se reconnecter : il voit qui l'a éliminé et le classement final.
+- **Session joueur** : à l'inscription, le serveur pose sur le téléphone un cookie `killer_sid` (HttpOnly, SameSite=Lax, Secure en HTTPS, 12 h) contenant un jeton aléatoire opaque. Toutes les actions du joueur (voir sa cible, déclarer une élimination) exigent ce cookie : impossible pour quelqu'un d'autre de reprendre la partie en saisissant simplement un prénom. Le prénom seul ne suffit plus à entrer dans une partie lancée.
+- Le pied de page de l'écran joueur rappelle qu'il faut **garder le même téléphone et le même navigateur** du début à la fin. Si le cookie est perdu (téléphone changé, données effacées), la page affiche « Session introuvable » et invite à demander à l'animateur. Le jeu reste un jeu de confiance : l'animateur peut annuler une élimination déclarée à tort.
+- Un joueur éliminé reste reconnu sur son téléphone : il voit qui l'a éliminé et le classement final.
 - Si le serveur redémarre en pleine partie, la partie reprend exactement où elle en était (fichier JSON).
 - Si le compte à rebours expire avec moins de 3 joueurs, la partie ne démarre pas : l'animateur peut prolonger ou lancer dès que le minimum est atteint.

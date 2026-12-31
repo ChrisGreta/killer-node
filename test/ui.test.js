@@ -67,7 +67,7 @@ function boot(script, initialStorage) {
 async function flush() { for (let i = 0; i < 12; i++) await new Promise(function (r) { setImmediate(r); }); }
 
 function pubInscription(now, names) {
-  return { phase: 'inscription', now: now, deadline: now + 10 * 60000, createdAt: now, startedAt: null, finishedAt: null, minPlayers: 3, playersCount: names.length, aliveCount: names.length, registrationMinutes: 10, roster: names.map(function (n, i) { return { id: 'p_' + i, name: n, alive: true, winner: false }; }) };
+  return { phase: 'inscription', now: now, deadline: now + 10 * 60000, createdAt: now, startedAt: null, finishedAt: null, minPlayers: 3, playersCount: names.length, aliveCount: names.length, registrationMinutes: 10, roster: names.map(function (n, i) { return { id: 'p_' + i, name: n, emoji: ['🙂', '😎', '🥳', '😺'][i % 4], alive: true, winner: false }; }) };
 }
 
 test('écran joueur : inscription, cible et mission, élimination avec héritage, classement final', async function () {
@@ -94,7 +94,8 @@ test('écran joueur : inscription, cible et mission, élimination avec héritage
   await flush();
   assert.equal(s.calls[s.calls.length - 1].action, 'join');
   assert.equal(s.calls[s.calls.length - 1].name, 'Camille');
-  assert.equal(s.storage['killer.playerId'], 'p_1');
+  assert.ok(!('killer.playerId' in s.storage), 'aucun identifiant stocké : le cookie HttpOnly fait foi');
+  assert.match(s.appEl.innerHTML, /🙂 Camille/, 'le joueur est repéré par son emoji et son prénom');
   assert.match(s.appEl.innerHTML, /Tu es inscrit\(e\)/);
   assert.match(s.appEl.innerHTML, /Bienvenue Camille/);
 
@@ -126,13 +127,15 @@ test('écran joueur : inscription, cible et mission, élimination avec héritage
   await flush();
   const killCall = s.calls[s.calls.length - 1];
   assert.equal(killCall.action, 'kill');
-  assert.deepEqual({ playerId: killCall.playerId, victimId: killCall.victimId }, { playerId: 'p_1', victimId: 'p_2' });
+  assert.equal(killCall.playerId, undefined, 'le client n’envoie plus d’identifiant : le cookie fait foi');
+  assert.equal(killCall.victimId, 'p_2');
   assert.match(s.appEl.innerHTML, /Léa est éliminé\(e\)/);
   assert.match(s.appEl.innerHTML, /hérites de sa mission/);
   assert.match(s.appEl.innerHTML, /Tom/);
   assert.match(s.appEl.innerHTML, /Fais chanter ta cible/);
   assert.match(s.appEl.innerHTML, /Joueurs · 3 en vie · 1 éliminé/);
-  assert.match(s.appEl.innerHTML, /Éliminé\(e\)s : Léa \(par Camille\)/);
+  assert.match(s.appEl.innerHTML, /Éliminé\(e\)s : ☠️ Léa \(par Camille\)/);
+  assert.match(s.appEl.innerHTML, /chip out me">☠️ Léa/, 'le joueur éliminé porte ☠️ dans la liste');
 
   // 5. un autre joueur élimine Camille : elle voit l'écran « éliminé »
   const viewDead = { id: 'p_1', name: 'Camille', alive: false, points: 1, winner: false, kills: [{ victimName: 'Léa', at: now, bonus: false }], targetName: null, mission: null, killedByName: 'Yanis', killedAt: now };
@@ -203,7 +206,7 @@ test('écran animateur : connexion, tableau de bord, actions déléguées', asyn
 
 test('écran joueur en mode action + mot : carte mot, case bonus cochée, mot transmis et hérité', async function () {
   const now = Date.now();
-  const s = boot(APP_JS, { 'killer.playerId': 'p_1' });
+  const s = boot(APP_JS, {});
   const pub = pubInscription(now, ['Camille', 'Léa', 'Tom']);
   pub.phase = 'jeu'; pub.startedAt = now; pub.mode = 'mot'; pub.aliveCount = 3;
   const view = { id: 'p_1', name: 'Camille', alive: true, points: 0, winner: false, kills: [], targetName: 'Léa', mission: 'Fais sauter ta cible.', word: 'ananas', killedByName: null, killedAt: null };
@@ -230,7 +233,8 @@ test('écran joueur en mode action + mot : carte mot, case bonus cochée, mot tr
   const killCall = s.calls[s.calls.length - 1];
   assert.equal(killCall.action, 'kill');
   assert.equal(killCall.word, true);
-  assert.deepEqual({ playerId: killCall.playerId, victimId: killCall.victimId }, { playerId: 'p_1', victimId: 'p_2' });
+  assert.equal(killCall.playerId, undefined, 'le client n’envoie plus d’identifiant : le cookie fait foi');
+  assert.equal(killCall.victimId, 'p_2');
   assert.match(s.appEl.innerHTML, /point bonus pour le mot dit/);
   assert.match(s.appEl.innerHTML, /bicyclette/, 'le mot hérité de la victime est affiché');
   assert.match(s.appEl.innerHTML, /wordstar/);
@@ -248,4 +252,54 @@ test('écran joueur en mode action + mot : carte mot, case bonus cochée, mot tr
   assert.equal(killCall2.action, 'kill');
   assert.equal(killCall2.word, false);
   assert.match(s.appEl.innerHTML, /Classement final/, 'le classement apparaît à la fin');
+});
+
+test('écran joueur : bouton QR et message de partage pour inviter un autre joueur', async function () {
+  const now = Date.now();
+  const s = boot(APP_JS, {});
+  s.queue.push({ ok: true, pub: pubInscription(now, ['Camille']), view: null, gone: false });
+  s.intervals[0].fn();
+  await flush();
+  s.queue.push({ ok: true, pub: pubInscription(now, ['Camille']), view: null, gone: false });
+  s.intervals[0].fn();
+  await flush();
+  // le bouton est présent dans la barre du haut, le panneau est fermé par défaut
+  assert.match(s.appEl.innerHTML, /id="btn-qr"/);
+  assert.match(s.appEl.innerHTML, /aria-label="Partager le jeu avec un QR code"/);
+  assert.ok(!s.appEl.innerHTML.includes('qr-sheet'), 'panneau fermé par défaut');
+
+  // ouverture du panneau : QR code, lien, message prêt à envoyer
+  s.doc.getElementById('btn-qr').click();
+  const html = s.appEl.innerHTML;
+  assert.match(html, /id="qr-sheet"/);
+  assert.match(html, /id="qr-box"/);
+  assert.match(html, /Partager le jeu/);
+  assert.match(html, /envoie-lui le message/);
+  assert.match(html, /Jeu KILLER : inscris-toi avec ton prénom/);
+  assert.match(html, /https:\/\/wa\.me\/\?text=/);
+  assert.match(html, /id="btn-qr-copy"/);
+  assert.match(html, /Copier le message/);
+
+  // fermeture par la croix
+  s.doc.getElementById('btn-qr-close').click();
+  assert.ok(!s.appEl.innerHTML.includes('qr-sheet'), 'le panneau se referme');
+  assert.match(s.appEl.innerHTML, /id="btn-qr"/);
+});
+
+
+test('écran joueur : sans cookie de session pendant la partie, pas de réidentification par prénom ; rappel du même téléphone', async function () {
+  const now = Date.now();
+  const s = boot(APP_JS, {});
+  const pub = pubInscription(now, ['Camille', 'Léa', 'Tom']);
+  pub.phase = 'jeu'; pub.startedAt = now;
+  s.queue.push({ ok: true, pub: pub, view: null, gone: false });
+  s.intervals[0].fn();
+  await flush();
+  const html = s.appEl.innerHTML;
+  assert.match(html, /Session introuvable/);
+  assert.match(html, /Reprends le même téléphone/);
+  assert.ok(!html.includes('id="name-input"'), 'plus de champ prénom pour entrer dans la partie');
+  assert.ok(!html.includes('btn-identify'), 'plus de bouton d’identification par prénom');
+  assert.match(html, /même téléphone et le même navigateur du début à la fin/);
+  assert.match(html, /☠️|🙂/, 'la liste des joueurs reste visible avec les emojis');
 });

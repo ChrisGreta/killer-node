@@ -215,3 +215,26 @@ test('vue joueur : cible et mission seulement tant que la partie est en cours et
   assert.equal(end.targetName, null);
   assert.equal(end.mission, null);
 });
+
+
+test('emojis et jeton de session : attribués à l\'inscription, jamais exposés publiquement', () => {
+  const g = require('../lib/game');
+  const s = g.defaultState(T0);
+  const a = g.join(s, 'Alice', T0 + 1);
+  const b = g.join(s, 'Bob', T0 + 2);
+  const c = g.join(s, 'Chloé', T0 + 3);
+  for (const p of [a, b, c]) {
+    assert.ok(g.EMOJIS.includes(p.emoji), 'emoji smiley du pool');
+    assert.match(p.sid, /^[a-f0-9]{48}$/, 'jeton de session opaque');
+  }
+  assert.equal(new Set([a.emoji, b.emoji, c.emoji]).size, 3, 'emojis distincts');
+  const pub = JSON.stringify(g.pubState(s, T0 + 4));
+  const adm = JSON.stringify(g.adminState(s, T0 + 4));
+  assert.ok(!pub.includes(a.sid) && !adm.includes(a.sid), 'le jeton ne fuit jamais');
+  assert.ok(pub.includes(a.emoji), 'l\'emoji est public pour les listes');
+  assert.equal(g.playerByToken(s, a.sid), a);
+  assert.equal(g.playerByToken(s, 'x'.repeat(48)), null);
+  assert.equal(g.playerByToken(s, 'court'), null);
+  // ☠️ côté affichage : constante exportée
+  assert.equal(g.DEAD_EMOJI, '☠️');
+});

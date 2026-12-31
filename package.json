@@ -1,0 +1,14 @@
+{
+  "name": "killer-jeu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Jeu du killer : inscriptions par prénom avec compte à rebours, cible et mission secrètes, héritage des missions, classement final. Stockage JSON, sans dépendance.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

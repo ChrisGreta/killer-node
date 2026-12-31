@@ -303,3 +303,19 @@ test('écran joueur : sans cookie de session pendant la partie, pas de réidenti
   assert.match(html, /même téléphone et le même navigateur du début à la fin/);
   assert.match(html, /☠️|🙂/, 'la liste des joueurs reste visible avec les emojis');
 });
+
+test('écran joueur : règles « Comment jouer ? » corrigées (classement après les autres, clin d’œil, arbitrage)', async function () {
+  const now = Date.now();
+  const s = boot(APP_JS, {});
+  s.queue.push({ ok: true, pub: pubInscription(now, ['Camille', 'Léa']), view: null, gone: false });
+  s.intervals[0].fn();
+  await flush();
+  const html = s.appEl.innerHTML;
+  assert.match(html, /<summary>Comment jouer \?<\/summary>/);
+  assert.match(html, /tu termines la partie\. Attends que tous les autres joueurs aient terminé pour découvrir ton classement\./);
+  assert.match(html, /Si tu es assassin\(e\), ne le révèle pas trop fort/);
+  assert.match(html, /Trinque avec ta victime et finis-lui un clin d'œil en lui montrant ta mission\./);
+  assert.match(html, /le maître du jeu \(Christophe\) pourra arbitrer une situation litigieuse\./);
+  assert.ok(!html.includes('arbitrer de situation'), 'ancienne faute supprimée');
+  assert.ok(!html.includes('Pour les'), 'fragment inachevé non repris');
+});
